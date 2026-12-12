@@ -5,15 +5,1104 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Heart Rate Sensor Demo</title>
     <meta name="description" content="Monitor a heart rate sensor with a Web Bluetooth app.">
-    <link rel="icon" sizes="192x192" href="../favicon.png">
-    <link rel="stylesheet" href="styles.css">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%23222222%22%2F%3E%3Cpath%20d%3D%22M32%2052C32%2052%2010%2038.2%2010%2022.8C10%2015.8%2015.4%2011%2021.8%2011C26%2011%2029.7%2013.2%2032%2016.5C34.3%2013.2%2038%2011%2042.2%2011C48.6%2011%2054%2015.8%2054%2022.8C54%2038.2%2032%2052%2032%2052Z%22%20fill%3D%22%23EE1D40%22%2F%3E%3Cpath%20d%3D%22M16%2031H24L27.5%2023L32.5%2039L36.5%2028L40%2031H48%22%20fill%3D%22none%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%223.2%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E">
+    <style>
+      #container {
+        position: absolute;
+        top: 0;
+        right: 0;
+        left: 0;
+        bottom: 0;
+        background-color: #333333;
+        font-family: Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+
+      #statusText {
+        position: absolute;
+        bottom: 50%;
+        left: 0;
+        right: 0;
+        text-align: center;
+        margin: 0 auto;
+        color: #fff;
+        font-size: 38px;
+        width: 128px;
+        overflow-x: visible;
+        cursor: default;
+        padding: 12px 0;
+        -webkit-user-select: none;
+      }
+
+      #waves {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+
+      #downloadCsvBtn {
+        position: absolute;
+        left: 12px;
+        bottom: 12px;
+        z-index: 10;
+        padding: 8px 14px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background-color: rgba(20, 20, 20, 0.82);
+        color: #f0f0f0;
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: bold;
+        letter-spacing: 0.4px;
+        cursor: pointer;
+        user-select: none;
+        -webkit-user-select: none;
+        transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+      }
+
+      #downloadCsvBtn:hover:not(:disabled) {
+        background-color: rgba(45, 45, 45, 0.92);
+        border-color: rgba(255, 255, 255, 0.55);
+      }
+
+      #downloadCsvBtn:active:not(:disabled) {
+        background-color: rgba(65, 65, 65, 0.95);
+      }
+
+      #downloadCsvBtn:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+    </style>
   </head>
   <body>
     <div id="container">
       <div id="statusText">GET &#x2764;</div>
       <canvas id="waves"></canvas>
+      <button id="downloadCsvBtn" type="button" title="Download session heart rate CSV" disabled>&#x2B07; CSV</button>
     </div>
-    <script src="heartRateSensor.js"></script>
-    <script src="app.js"></script>
+    <script>
+      (function() {
+        'use strict';
+
+        class HeartRateSensor {
+          constructor() {
+            this.device = null;
+            this.server = null;
+            this._characteristics = new Map();
+          }
+          connect() {
+            return navigator.bluetooth.requestDevice({filters:[{services:[ 'heart_rate' ]}]})
+            .then(device => {
+              this.device = device;
+              return device.gatt.connect();
+            })
+            .then(server => {
+              this.server = server;
+              return server.getPrimaryService('heart_rate');
+            })
+            .then(service => {
+              return this._cacheCharacteristic(service, 'heart_rate_measurement');
+            })
+          }
+
+          /* Heart Rate Service */
+
+          startNotificationsHeartRateMeasurement() {
+            return this._startNotifications('heart_rate_measurement');
+          }
+          stopNotificationsHeartRateMeasurement() {
+            return this._stopNotifications('heart_rate_measurement');
+          }
+          parseHeartRate(value) {
+            // In Chrome 50+, a DataView is returned instead of an ArrayBuffer.
+            value = value.buffer ? value : new DataView(value);
+            let flags = value.getUint8(0);
+            let rate16Bits = flags & 0x1;
+            let result = {};
+            let index = 1;
+            if (rate16Bits) {
+              result.heartRate = value.getUint16(index, /*littleEndian=*/true);
+              index += 2;
+            } else {
+              result.heartRate = value.getUint8(index);
+              index += 1;
+            }
+            let contactDetected = flags & 0x2;
+            let contactSensorPresent = flags & 0x4;
+            if (contactSensorPresent) {
+              result.contactDetected = !!contactDetected;
+            }
+            let energyPresent = flags & 0x8;
+            if (energyPresent) {
+              result.energyExpended = value.getUint16(index, /*littleEndian=*/true);
+              index += 2;
+            }
+            let rrIntervalPresent = flags & 0x10;
+            if (rrIntervalPresent) {
+              let rrIntervals = [];
+              for (; index + 1 < value.byteLength; index += 2) {
+                rrIntervals.push(value.getUint16(index, /*littleEndian=*/true));
+              }
+              result.rrIntervals = rrIntervals;
+            }
+            return result;
+          }
+
+          /* Utils */
+
+          _cacheCharacteristic(service, characteristicUuid) {
+            return service.getCharacteristic(characteristicUuid)
+            .then(characteristic => {
+              this._characteristics.set(characteristicUuid, characteristic);
+            });
+          }
+          _readCharacteristicValue(characteristicUuid) {
+            let characteristic = this._characteristics.get(characteristicUuid);
+            return characteristic.readValue()
+            .then(value => {
+              // In Chrome 50+, a DataView is returned instead of an ArrayBuffer.
+              value = value.buffer ? value : new DataView(value);
+              return value;
+            });
+          }
+          _writeCharacteristicValue(characteristicUuid, value) {
+            let characteristic = this._characteristics.get(characteristicUuid);
+            return characteristic.writeValue(value);
+          }
+          _startNotifications(characteristicUuid) {
+            let characteristic = this._characteristics.get(characteristicUuid);
+            // Returns characteristic to set up characteristicvaluechanged event
+            // handlers in the resolved promise.
+            return characteristic.startNotifications()
+            .then(() => characteristic);
+          }
+          _stopNotifications(characteristicUuid) {
+            let characteristic = this._characteristics.get(characteristicUuid);
+            // Returns characteristic to remove characteristicvaluechanged event
+            // handlers in the resolved promise.
+            return characteristic.stopNotifications()
+            .then(() => characteristic);
+          }
+        }
+
+        window.heartRateSensor = new HeartRateSensor();
+
+      })();
+    </script>
+    <script>
+      var canvas = document.querySelector('canvas');
+      var statusText = document.querySelector('#statusText');
+      var downloadCsvBtn = document.querySelector('#downloadCsvBtn');
+
+      let wakeLock = null;
+
+      async function requestWakeLock() {
+        if ('wakeLock' in navigator) {
+          try {
+            wakeLock = await navigator.wakeLock.request('screen');
+            console.log('Screen Wake Lock is active');
+          } catch (err) {
+            console.error(`${err.name}, ${err.message}`);
+          }
+        }
+      }
+
+      statusText.addEventListener('click', function() {
+        statusText.textContent = 'Breathe...';
+        heartRates = [];
+        sessionHeartRates = [];
+        zoneTimes = { Z5: 0, Z4: 0, Z3: 0, Z2: 0, Z1: 0 };
+        lastHrTimestamp = null;
+        sessionStartTime = null;
+        updateDownloadButtonState();
+        heartRateSensor.connect()
+        .then(async () => {
+          await requestWakeLock();
+          return heartRateSensor.startNotificationsHeartRateMeasurement();
+        })
+        .then(handleHeartRateMeasurement)
+        .catch(error => {
+          statusText.textContent = error;
+        });
+      });
+
+      // High-separation 5-zone color palette (Base -> Z1 Blue -> Z2 Green -> Z3 Yellow -> Z4 Orange -> Z5 Crimson)
+      var HR_ZONE_COLORS = {
+        BASE: '#7A8B99', // Cool slate gray (<= 90)
+        Z1: '#38BDF8',   // Sky blue (91 - 109)
+        Z2: '#22C55E',   // Emerald green (110 - 128)
+        Z3: '#FACC15',   // Vivid yellow (129 - 146)
+        Z4: '#F97316',   // Vibrant orange (147 - 164)
+        Z5: '#EE1D40'    // Crimson red (165+)
+      };
+
+      function getHrZoneInfo(hr) {
+        if (hr > 164) return { name: 'Z5', color: HR_ZONE_COLORS.Z5, textColor: '#ffffff' };
+        if (hr > 146) return { name: 'Z4', color: HR_ZONE_COLORS.Z4, textColor: '#111111' };
+        if (hr > 128) return { name: 'Z3', color: HR_ZONE_COLORS.Z3, textColor: '#111111' };
+        if (hr > 109) return { name: 'Z2', color: HR_ZONE_COLORS.Z2, textColor: '#111111' };
+        if (hr > 90) return { name: 'Z1', color: HR_ZONE_COLORS.Z1, textColor: '#111111' };
+        return { name: 'BASE', color: HR_ZONE_COLORS.BASE, textColor: '#ffffff' };
+      }
+
+      function getHrZoneColor(hr) {
+        return getHrZoneInfo(hr).color;
+      }
+
+      function drawRoundedRect(context, x, y, w, h, r) {
+        context.beginPath();
+        if (context.roundRect) {
+          context.roundRect(x, y, w, h, r);
+        } else {
+          context.rect(x, y, w, h);
+        }
+      }
+
+      function formatTime(ms) {
+        var totalSeconds = Math.floor(ms / 1000);
+        var minutes = Math.floor(totalSeconds / 60);
+        var seconds = totalSeconds % 60;
+        return minutes.toString().padStart(1, '0') + "'" + seconds.toString().padStart(2, '0');
+      }
+
+      function formatFileTimestamp(ms) {
+        var d = new Date(ms);
+        var pad = n => String(n).padStart(2, '0');
+        return d.getFullYear() +
+          pad(d.getMonth() + 1) +
+          pad(d.getDate()) + '-' +
+          pad(d.getHours()) +
+          pad(d.getMinutes()) +
+          pad(d.getSeconds());
+      }
+
+      function updateDownloadButtonState() {
+        if (!downloadCsvBtn) return;
+        var count = sessionHeartRates.length;
+        downloadCsvBtn.disabled = count === 0;
+        downloadCsvBtn.title = count > 0
+          ? 'Download session heart rate CSV (' + count + ' samples)'
+          : 'No heart rate data recorded yet';
+      }
+
+      function downloadSessionCsv() {
+        if (sessionHeartRates.length === 0) return;
+
+        var lines = ['ts,hr'];
+        for (var i = 0; i < sessionHeartRates.length; i++) {
+          var sample = sessionHeartRates[i];
+          lines.push(new Date(sample.timestamp).toISOString() + ',' + sample.value);
+        }
+
+        var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8;' });
+        var url = URL.createObjectURL(blob);
+        var link = document.createElement('a');
+        var fileStamp = formatFileTimestamp(sessionStartTime !== null ? sessionStartTime : Date.now());
+        link.href = url;
+        link.download = 'heart-rate-' + fileStamp + '.csv';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      }
+
+      if (downloadCsvBtn) {
+        downloadCsvBtn.addEventListener('click', downloadSessionCsv);
+      }
+
+      function handleHeartRateMeasurement(heartRateMeasurement) {
+        heartRateMeasurement.addEventListener('characteristicvaluechanged', event => {
+          var heartRateMeasurement = heartRateSensor.parseHeartRate(event.target.value);
+          var hr = heartRateMeasurement.heartRate;
+          console.debug('[HR Data] Received HR:', hr, 'at', Date.now());
+
+          var hrColor = getHrZoneColor(hr);
+
+          statusText.innerHTML = '<span style="font-size: 2em; color: ' + hrColor + ';">&#x2764;</span>';
+
+          var now = Date.now();
+          if (sessionStartTime === null) {
+            sessionStartTime = now;
+          }
+          if (lastHrTimestamp !== null) {
+            var diff = now - lastHrTimestamp;
+            if (hr > 164) zoneTimes.Z5 += diff;
+            else if (hr > 146) zoneTimes.Z4 += diff;
+            else if (hr > 128) zoneTimes.Z3 += diff;
+            else if (hr > 109) zoneTimes.Z2 += diff;
+            else  zoneTimes.Z1 += diff;
+          }
+          lastHrTimestamp = now;
+
+          // Record heart rate with current timestamp (ms) for both rolling charts and full session export
+          var sample = {
+            value: heartRateMeasurement.heartRate,
+            timestamp: now
+          };
+          heartRates.push(sample);
+          sessionHeartRates.push(sample);
+          updateDownloadButtonState();
+
+          drawWaves();
+        });
+      }
+
+      // Stored heart rate samples: [{ value: Number, timestamp: Number }, ...]
+      var heartRates = [];
+      // Full untrimmed session history for CSV export
+      var sessionHeartRates = [];
+      var zoneTimes = { Z5: 0, Z4: 0, Z3: 0, Z2: 0, Z1: 0 };
+      var lastHrTimestamp = null;
+      var sessionStartTime = null;
+
+      function drawTopHud(context, usableWidth, currentHr, currentSlopeNum, recentMin, recentMax, globalMax) {
+        var dpr = devicePixelRatio;
+        var hudX = 10 * dpr;
+        var hudY = 10 * dpr;
+        var hudW = Math.max(0, usableWidth - 20 * dpr);
+        if (hudW < 180 * dpr) return hudY;
+
+        // Scale generously for readability from a distance while preventing text overlap
+        var rawScale = Math.min(1.30, (hudW / dpr) / 940, (canvas.height / dpr) / 500);
+        var scale = Math.max(0.35, rawScale) * dpr;
+        var padX = 14 * scale;
+        var padY = 12 * scale;
+        var row1H = 78 * scale;
+        var rowGap = 12 * scale;
+        var row2H = 52 * scale;
+        var hudH = padY + row1H + rowGap + row2H + 10 * scale;
+
+        var zoneInfo = getHrZoneInfo(currentHr);
+        var activeTimerZone = currentHr > 164 ? 'Z5' : (currentHr > 146 ? 'Z4' : (currentHr > 128 ? 'Z3' : (currentHr > 109 ? 'Z2' : 'Z1')));
+
+        context.save();
+
+        // Draw HUD container card
+        context.fillStyle = 'rgba(20, 20, 20, 0.82)';
+        context.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+        context.lineWidth = 1.5 * dpr;
+        drawRoundedRect(context, hudX, hudY, hudW, hudH, 10 * scale);
+        context.fill();
+        context.stroke();
+
+        var innerX = hudX + padX;
+        var innerW = hudW - padX * 2;
+        var row1Y = hudY + padY;
+        var barY = row1Y + 62 * scale;
+        var barH = 9 * scale;
+
+        // Row 1 column layout: [HR + Zone Meter] | [Slope Gauge] | [90s Range] | [3m Peak]
+        var col1W = innerW * 0.28;
+        var col2W = innerW * 0.25;
+        var col3W = innerW * 0.29;
+        var col4W = innerW - col1W - col2W - col3W;
+        var col1X = innerX;
+        var col2X = col1X + col1W;
+        var col3X = col2X + col2W;
+        var col4X = col3X + col3W;
+        var cPad = 12 * scale;
+
+        // Vertical column dividers
+        context.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+        context.lineWidth = 1 * dpr;
+        var dividers = [col2X, col3X, col4X];
+        for (var d = 0; d < dividers.length; d++) {
+          context.beginPath();
+          context.moveTo(dividers[d], row1Y + 2 * scale);
+          context.lineTo(dividers[d], row1Y + row1H - 2 * scale);
+          context.stroke();
+        }
+
+        // --- Column 1: Live HR, active zone badge, and 5-zone intensity track ---
+        var c1W = Math.max(0, col1W - cPad);
+        var c1Right = col1X + c1W;
+
+        context.font = 'bold ' + (52 * scale) + 'px sans-serif';
+        context.textBaseline = 'top';
+        context.textAlign = 'left';
+        context.fillStyle = zoneInfo.color;
+        var hrText = String(currentHr);
+        context.fillText(hrText, col1X, row1Y + 2 * scale);
+        var hrTextW = context.measureText(hrText).width;
+
+        // Active zone pill badge
+        context.font = 'bold ' + (18 * scale) + 'px sans-serif';
+        var badgeTextW = context.measureText(zoneInfo.name).width;
+        var badgeW = Math.max(48 * scale, badgeTextW + 18 * scale);
+        var badgeH = 30 * scale;
+        var badgeX = c1Right - badgeW;
+        var badgeY = row1Y + 11 * scale;
+
+        // Draw BPM unit only if it does not crowd the badge
+        if (col1X + hrTextW + 42 * scale < badgeX) {
+          context.font = 'bold ' + (15 * scale) + 'px sans-serif';
+          context.fillStyle = '#aaaaaa';
+          context.fillText('BPM', col1X + hrTextW + 6 * scale, row1Y + 30 * scale);
+        }
+
+        context.fillStyle = zoneInfo.color;
+        drawRoundedRect(context, badgeX, badgeY, badgeW, badgeH, 15 * scale);
+        context.fill();
+
+        context.font = 'bold ' + (18 * scale) + 'px sans-serif';
+        context.fillStyle = zoneInfo.textColor;
+        context.textAlign = 'center';
+        context.textBaseline = 'middle';
+        context.fillText(zoneInfo.name, badgeX + badgeW / 2, badgeY + badgeH / 2 + 1 * scale);
+
+        // 5-zone intensity bar (90 to 185 bpm)
+        var meterSegments = [
+          { min: 90, max: 109, color: HR_ZONE_COLORS.Z1, name: 'Z1' },
+          { min: 109, max: 128, color: HR_ZONE_COLORS.Z2, name: 'Z2' },
+          { min: 128, max: 146, color: HR_ZONE_COLORS.Z3, name: 'Z3' },
+          { min: 146, max: 164, color: HR_ZONE_COLORS.Z4, name: 'Z4' },
+          { min: 164, max: 185, color: HR_ZONE_COLORS.Z5, name: 'Z5' }
+        ];
+        var meterMin = 90;
+        var meterSpan = 95;
+
+        context.save();
+        drawRoundedRect(context, col1X, barY, c1W, barH, 4.5 * scale);
+        context.clip();
+        for (var s = 0; s < meterSegments.length; s++) {
+          var seg = meterSegments[s];
+          var segX = col1X + ((seg.min - meterMin) / meterSpan) * c1W;
+          var segW = ((seg.max - seg.min) / meterSpan) * c1W;
+          context.globalAlpha = (zoneInfo.name === seg.name) ? 1.0 : 0.35;
+          context.fillStyle = seg.color;
+          context.fillRect(segX, barY, segW, barH);
+        }
+        context.restore();
+
+        // Current HR cursor marker on the intensity bar
+        var hrRatio = Math.max(0, Math.min(1, (currentHr - meterMin) / meterSpan));
+        var cursorX = col1X + hrRatio * c1W;
+        context.fillStyle = '#ffffff';
+        context.strokeStyle = '#111111';
+        context.lineWidth = 2 * scale;
+        context.beginPath();
+        context.arc(cursorX, barY + barH / 2, 5.5 * scale, 0, Math.PI * 2);
+        context.fill();
+        context.stroke();
+
+        // --- Column 2: Heart rate slope with trend arrow and bidirectional gauge ---
+        var c2Left = col2X + cPad;
+        var c2W = Math.max(0, col2W - cPad * 2);
+        var slopeColor = currentSlopeNum > 0 ? '#ff5555' : (currentSlopeNum < 0 ? '#55ff55' : '#00FFFF');
+        var slopeArrow = currentSlopeNum > 0.05 ? '\u25B2' : (currentSlopeNum < -0.05 ? '\u25BC' : '\u25B6');
+        var slopeSign = currentSlopeNum > 0 ? '+' : '';
+
+        context.font = 'bold ' + (14 * scale) + 'px sans-serif';
+        context.textBaseline = 'top';
+        context.textAlign = 'left';
+        context.fillStyle = '#aaaaaa';
+        context.fillText(c2W >= 140 * scale ? 'SLOPE (bpm/s)' : 'SLOPE', c2Left, row1Y);
+
+        context.font = 'bold ' + (32 * scale) + 'px sans-serif';
+        context.fillStyle = slopeColor;
+        context.fillText(slopeArrow + ' ' + slopeSign + currentSlopeNum.toFixed(2), c2Left, row1Y + 19 * scale);
+
+        // Bidirectional slope bar (-3 to +3)
+        var slopeMidX = c2Left + c2W / 2;
+        var slopeClamped = Math.max(-3, Math.min(3, currentSlopeNum));
+        var slopeBarW = (slopeClamped / 3) * (c2W / 2);
+
+        context.save();
+        drawRoundedRect(context, c2Left, barY, c2W, barH, 4.5 * scale);
+        context.clip();
+        context.fillStyle = 'rgba(255, 255, 255, 0.12)';
+        context.fillRect(c2Left, barY, c2W, barH);
+
+        if (Math.abs(slopeBarW) > 0.5) {
+          context.fillStyle = slopeColor;
+          if (slopeBarW > 0) {
+            context.fillRect(slopeMidX, barY, slopeBarW, barH);
+          } else {
+            context.fillRect(slopeMidX + slopeBarW, barY, -slopeBarW, barH);
+          }
+        }
+        context.restore();
+        // Center zero tick
+        context.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+        context.lineWidth = 2 * scale;
+        context.beginPath();
+        context.moveTo(slopeMidX, barY - 2.5 * scale);
+        context.lineTo(slopeMidX, barY + barH + 2.5 * scale);
+        context.stroke();
+
+        // --- Column 3: Recent 90s min/max range with live position dot ---
+        var c3Left = col3X + cPad;
+        var c3Right = col3X + col3W - cPad;
+        var c3W = Math.max(0, c3Right - c3Left);
+
+        context.font = 'bold ' + (14 * scale) + 'px sans-serif';
+        context.textBaseline = 'top';
+        context.fillStyle = '#aaaaaa';
+        context.textAlign = 'left';
+        context.fillText('90s MIN', c3Left, row1Y);
+        context.textAlign = 'right';
+        context.fillText('90s MAX', c3Right, row1Y);
+
+        context.font = 'bold ' + (32 * scale) + 'px sans-serif';
+        context.textAlign = 'left';
+        context.fillStyle = '#CCCCCC';
+        context.fillText(String(recentMin), c3Left, row1Y + 19 * scale);
+        context.textAlign = 'right';
+        context.fillStyle = '#FFBB33';
+        context.fillText(String(recentMax), c3Right, row1Y + 19 * scale);
+
+        // 90s range bar
+        var rangeGrad = context.createLinearGradient(c3Left, 0, c3Right, 0);
+        rangeGrad.addColorStop(0, 'rgba(204, 204, 204, 0.35)');
+        rangeGrad.addColorStop(1, 'rgba(255, 187, 51, 0.75)');
+        context.fillStyle = rangeGrad;
+        drawRoundedRect(context, c3Left, barY, c3W, barH, 4.5 * scale);
+        context.fill();
+
+        var rangeRatio = recentMax > recentMin ? Math.max(0, Math.min(1, (currentHr - recentMin) / (recentMax - recentMin))) : 0.5;
+        var rangeDotX = c3Left + rangeRatio * c3W;
+        context.fillStyle = zoneInfo.color;
+        context.strokeStyle = '#ffffff';
+        context.lineWidth = 2 * scale;
+        context.beginPath();
+        context.arc(rangeDotX, barY + barH / 2, 5.5 * scale, 0, Math.PI * 2);
+        context.fill();
+        context.stroke();
+
+        // --- Column 4: 3-minute peak heart rate and delta ---
+        var c4Left = col4X + cPad;
+        context.font = 'bold ' + (14 * scale) + 'px sans-serif';
+        context.textBaseline = 'top';
+        context.textAlign = 'left';
+        context.fillStyle = '#aaaaaa';
+        context.fillText('3m MAX', c4Left, row1Y);
+
+        context.font = 'bold ' + (36 * scale) + 'px sans-serif';
+        context.fillStyle = '#ec6e55';
+        context.fillText(String(globalMax), c4Left, row1Y + 17 * scale);
+
+        context.font = 'bold ' + (14 * scale) + 'px sans-serif';
+        var peakDelta = currentHr - globalMax;
+        context.fillStyle = peakDelta >= 0 ? '#ff6b52' : '#bbbbbb';
+        context.fillText(peakDelta >= 0 ? 'AT PEAK' : (peakDelta + ' bpm'), c4Left, row1Y + 58 * scale);
+
+        // --- Row 2: Stacked zone time distribution bar and per-zone chips ---
+        var row2Y = row1Y + row1H + rowGap;
+
+        // Horizontal divider between Row 1 and Row 2
+        context.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+        context.lineWidth = 1 * dpr;
+        context.beginPath();
+        context.moveTo(innerX, row2Y - rowGap / 2);
+        context.lineTo(innerX + innerW, row2Y - rowGap / 2);
+        context.stroke();
+
+        var zoneList = [
+          { key: 'Z5', time: zoneTimes.Z5, color: HR_ZONE_COLORS.Z5 },
+          { key: 'Z4', time: zoneTimes.Z4, color: HR_ZONE_COLORS.Z4 },
+          { key: 'Z3', time: zoneTimes.Z3, color: HR_ZONE_COLORS.Z3 },
+          { key: 'Z2', time: zoneTimes.Z2, color: HR_ZONE_COLORS.Z2 },
+          { key: 'Z1', time: zoneTimes.Z1, color: HR_ZONE_COLORS.Z1 }
+        ];
+        var totalZoneMs = zoneTimes.Z5 + zoneTimes.Z4 + zoneTimes.Z3 + zoneTimes.Z2 + zoneTimes.Z1;
+
+        // Stacked proportional zone bar
+        var distBarH = 10 * scale;
+        context.save();
+        drawRoundedRect(context, innerX, row2Y, innerW, distBarH, 5 * scale);
+        context.clip();
+        context.fillStyle = 'rgba(255, 255, 255, 0.10)';
+        context.fillRect(innerX, row2Y, innerW, distBarH);
+
+        if (totalZoneMs > 0) {
+          var segCursorX = innerX;
+          for (var z = 0; z < zoneList.length; z++) {
+            var segWidth = (zoneList[z].time / totalZoneMs) * innerW;
+            if (segWidth > 0) {
+              context.fillStyle = zoneList[z].color;
+              context.fillRect(segCursorX, row2Y, segWidth, distBarH);
+              segCursorX += segWidth;
+            }
+          }
+        }
+        context.restore();
+
+        // Per-zone time chips
+        var chipY = row2Y + distBarH + 6 * scale;
+        var chipH = 36 * scale;
+        var chipGap = 8 * scale;
+        var chipW = (innerW - chipGap * 4) / 5;
+
+        for (var z = 0; z < zoneList.length; z++) {
+          var item = zoneList[z];
+          var chipX = innerX + z * (chipW + chipGap);
+          var isActive = item.key === activeTimerZone;
+
+          // Chip container highlight for active zone
+          drawRoundedRect(context, chipX, chipY, chipW, chipH, 6 * scale);
+          context.fillStyle = isActive ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.04)';
+          context.fill();
+          context.strokeStyle = isActive ? item.color : 'rgba(255, 255, 255, 0.10)';
+          context.lineWidth = (isActive ? 2 : 1) * dpr;
+          context.stroke();
+
+          var midY = chipY + chipH / 2;
+          var dotX = chipX + 12 * scale;
+          context.fillStyle = item.color;
+          context.beginPath();
+          context.arc(dotX, midY, 4.5 * scale, 0, Math.PI * 2);
+          context.fill();
+
+          // Zone label and formatted duration
+          context.textBaseline = 'middle';
+          context.textAlign = 'left';
+          context.font = 'bold ' + (20 * scale) + 'px sans-serif';
+          context.fillStyle = item.color;
+          context.fillText(item.key, dotX + 9 * scale, midY + 1 * scale);
+
+          var keyW = context.measureText(item.key).width;
+          context.font = 'bold ' + (22 * scale) + 'px sans-serif';
+          context.fillStyle = isActive ? '#ffffff' : '#e6e6e6';
+          context.fillText(formatTime(item.time), dotX + 15 * scale + keyW, midY + 1 * scale);
+
+          // Show percentage share when chip width allows
+          if (chipW >= 158 * scale && totalZoneMs > 0) {
+            var pct = Math.round((item.time / totalZoneMs) * 100);
+            context.font = 'bold ' + (15 * scale) + 'px sans-serif';
+            context.textAlign = 'right';
+            context.fillStyle = '#aaaaaa';
+            context.fillText(pct + '%', chipX + chipW - 8 * scale, midY + 1 * scale);
+          }
+        }
+
+        context.restore();
+        return hudY + hudH;
+      }
+
+      function drawTenMinOverlay(context, data, now, usableWidth, hudBottomY) {
+        if (data.length === 0) return;
+
+        var dpr = devicePixelRatio;
+        var windowMs = 600000; // 10 minutes
+        // First 10 minutes: grow left-to-right from session start; after 10 minutes: roll the latest 10-minute window
+        var anchorStart = sessionStartTime !== null ? sessionStartTime : data[0].timestamp;
+        var isRolling = (now - anchorStart) >= windowMs;
+        var startTime = isRolling ? (now - windowMs) : anchorStart;
+
+        // Position a compact overlay panel on the upper-left, directly below the top HUD info area
+        var overlayW = Math.min(420 * dpr, usableWidth * 0.42, Math.max(180 * dpr, usableWidth * 0.30));
+        overlayW = Math.min(overlayW, Math.max(0, usableWidth - 20 * dpr));
+        var overlayH = Math.min(220 * dpr, canvas.height * 0.32, Math.max(110 * dpr, canvas.height * 0.24));
+        if (overlayW < 80 * dpr || overlayH < 60 * dpr) return;
+
+        var overlayX = 10 * dpr;
+        var overlayY = hudBottomY > 0 ? Math.round(hudBottomY + 10 * dpr) : 10 * dpr;
+        overlayY = Math.min(overlayY, Math.max(0, canvas.height - overlayH - 10 * dpr));
+
+        var padTop = 24 * dpr;
+        var padBottom = 18 * dpr;
+        var padLeft = 32 * dpr;
+        var padRight = 10 * dpr;
+        var plotX = overlayX + padLeft;
+        var plotY = overlayY + padTop;
+        var plotW = overlayW - padLeft - padRight;
+        var plotH = overlayH - padTop - padBottom;
+        if (plotW <= 0 || plotH <= 0) return;
+
+        // Compute 10-minute min/max and dynamic Y-axis range
+        var min10m = Infinity;
+        var max10m = -Infinity;
+        for (var i = 0; i < data.length; i++) {
+          if (data[i].value < min10m) min10m = data[i].value;
+          if (data[i].value > max10m) max10m = data[i].value;
+        }
+
+        var yMin = Math.floor((min10m - 5) / 10) * 10;
+        var yMax = Math.ceil((max10m + 5) / 10) * 10;
+        if (yMax - yMin < 30) {
+          var mid = Math.round((yMin + yMax) / 2);
+          yMin = mid - 15;
+          yMax = mid + 15;
+        }
+        yMin = Math.max(40, yMin);
+        var ySpan = Math.max(1, yMax - yMin);
+
+        context.save();
+
+        // Draw semi-transparent overlay panel background and border
+        context.fillStyle = 'rgba(20, 20, 20, 0.78)';
+        context.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+        context.lineWidth = 1.5 * dpr;
+        drawRoundedRect(context, overlayX, overlayY, overlayW, overlayH, 8 * dpr);
+        context.fill();
+        context.stroke();
+
+        // Draw header title and 10-minute min/max summary
+        context.font = 'bold ' + (11 * dpr) + 'px sans-serif';
+        context.textBaseline = 'top';
+        context.textAlign = 'left';
+        context.fillStyle = '#e0e0e0';
+        context.fillText('10m HR', overlayX + 8 * dpr, overlayY + 6 * dpr);
+
+        context.font = (10 * dpr) + 'px sans-serif';
+        context.textAlign = 'right';
+        context.fillStyle = '#bbbbbb';
+        context.fillText('MAX ' + max10m + '  MIN ' + min10m, overlayX + overlayW - 8 * dpr, overlayY + 7 * dpr);
+
+        // Draw horizontal grid lines and Y-axis bpm labels
+        var yTicks = [yMax, Math.round((yMin + yMax) / 2), yMin];
+        context.font = (9 * dpr) + 'px sans-serif';
+        context.textBaseline = 'middle';
+        context.textAlign = 'right';
+        context.lineWidth = 1 * dpr;
+
+        for (var t = 0; t < yTicks.length; t++) {
+          var tickVal = yTicks[t];
+          var tickY = plotY + (1 - (tickVal - yMin) / ySpan) * plotH;
+
+          context.save();
+          context.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+          context.setLineDash([3 * dpr, 3 * dpr]);
+          context.beginPath();
+          context.moveTo(plotX, tickY);
+          context.lineTo(plotX + plotW, tickY);
+          context.stroke();
+          context.restore();
+
+          context.fillStyle = '#aaaaaa';
+          context.fillText(String(tickVal), plotX - 4 * dpr, tickY);
+        }
+
+        // Draw vertical midpoint (5m) grid line and X-axis time labels
+        var midX = plotX + plotW * 0.5;
+        context.save();
+        context.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+        context.setLineDash([3 * dpr, 3 * dpr]);
+        context.beginPath();
+        context.moveTo(midX, plotY);
+        context.lineTo(midX, plotY + plotH);
+        context.stroke();
+        context.restore();
+
+        context.fillStyle = '#999999';
+        context.textBaseline = 'bottom';
+        context.textAlign = 'left';
+        context.fillText(isRolling ? '-10m' : '0m', plotX, overlayY + overlayH - 4 * dpr);
+        context.textAlign = 'center';
+        context.fillText(isRolling ? '-5m' : '5m', midX, overlayY + overlayH - 4 * dpr);
+        context.textAlign = 'right';
+        context.fillText(isRolling ? 'now' : '10m', plotX + plotW, overlayY + overlayH - 4 * dpr);
+
+        // Plot heart rate line curve colored by HR zone
+        function mapX(timestamp) {
+          var ratio = Math.max(0, Math.min(1, (timestamp - startTime) / windowMs));
+          return plotX + ratio * plotW;
+        }
+        function mapY(value) {
+          var ratio = Math.max(0, Math.min(1, (value - yMin) / ySpan));
+          return plotY + (1 - ratio) * plotH;
+        }
+
+        context.lineWidth = 2 * dpr;
+        context.lineCap = 'round';
+        context.lineJoin = 'round';
+
+        for (var i = 1; i < data.length; i++) {
+          var prev = data[i - 1];
+          var curr = data[i];
+          // Skip bridging across long gaps (> 15 seconds)
+          if (curr.timestamp - prev.timestamp > 15000) continue;
+
+          context.strokeStyle = getHrZoneColor(curr.value);
+          context.beginPath();
+          context.moveTo(mapX(prev.timestamp), mapY(prev.value));
+          context.lineTo(mapX(curr.timestamp), mapY(curr.value));
+          context.stroke();
+        }
+
+        // Highlight the latest data point
+        var latest = data[data.length - 1];
+        context.fillStyle = getHrZoneColor(latest.value);
+        context.beginPath();
+        context.arc(mapX(latest.timestamp), mapY(latest.value), 3 * dpr, 0, Math.PI * 2);
+        context.fill();
+
+        context.restore();
+      }
+
+      function drawWaves() {
+        requestAnimationFrame(() => {
+          var now = Date.now();
+          console.debug('[Draw] drawWaves started. Points before filter:', heartRates.length);
+
+          // Keep data from the last 10 minutes (600,000 ms) for the 10-minute overlay
+          heartRates = heartRates.filter(item => now - item.timestamp <= 600000);
+          // Main chart displays data from the last 180 seconds (180,000 ms)
+          var mainHeartRates = heartRates.filter(item => now - item.timestamp <= 180000);
+
+          canvas.width = parseInt(getComputedStyle(canvas).width.slice(0, -2)) * devicePixelRatio;
+          canvas.height = parseInt(getComputedStyle(canvas).height.slice(0, -2)) * devicePixelRatio;
+
+          var context = canvas.getContext('2d');
+          // Reserve right margin so larger reference line labels are not clipped
+          var rightMargin = Math.min(115 * devicePixelRatio, Math.round(canvas.width * 0.25));
+          var usableWidth = canvas.width - rightMargin;
+
+          var margin = 2;
+          var maxBars = Math.max(0, Math.round(usableWidth / 11));
+          var offset = Math.max(0, mainHeartRates.length - maxBars);
+
+          context.clearRect(0, 0, canvas.width, canvas.height);
+
+          if (heartRates.length === 0) return;
+
+          var hudBottomY = 0;
+
+          if (mainHeartRates.length > 0) {
+            console.debug('[Draw] Rendering graph with', mainHeartRates.length, 'points');
+
+            // --- Calculate statistics ---
+            var allValues = mainHeartRates.map(d => d.value);
+            var globalMax = Math.max(...allValues);
+
+            // Filter data from the last 90 seconds (90,000 ms)
+            var recent90sData = mainHeartRates.filter(item => now - item.timestamp <= 90000).map(d => d.value);
+            var recentMax = recent90sData.length > 0 ? Math.max(...recent90sData) : globalMax;
+            var recentMin = recent90sData.length > 0 ? Math.min(...recent90sData) : globalMax;
+
+            // --- Calculate heart rate slope (10-second window) ---
+            var slopes = [];
+            for (var i = 0; i < mainHeartRates.length; i++) {
+              var currentPoint = mainHeartRates[i];
+              var targetTime = currentPoint.timestamp - 10000; // 10 seconds ago
+              var prevPoint = currentPoint;
+              for (var j = i - 1; j >= 0; j--) {
+                if (mainHeartRates[j].timestamp <= targetTime) {
+                  prevPoint = mainHeartRates[j];
+                  break;
+                }
+              }
+              var slope = 0;
+              var dt = (currentPoint.timestamp - prevPoint.timestamp) / 1000;
+              if (dt > 0) {
+                slope = (currentPoint.value - prevPoint.value) / dt;
+              }
+              // Limit slope value to -3 to +3
+              slope = Math.max(-3, Math.min(3, slope));
+              slopes.push(slope);
+            }
+
+            // --- Draw heart rate bar chart (mapped from 90 to 200 bpm) ---
+            var zones = [
+              { min: 80, max: 90, color: HR_ZONE_COLORS.BASE }, // Base (<= 90)
+              { min: 90, max: 109, color: HR_ZONE_COLORS.Z1 },  // Z1 (91 - 109)
+              { min: 109, max: 128, color: HR_ZONE_COLORS.Z2 }, // Z2 (110 - 128)
+              { min: 128, max: 146, color: HR_ZONE_COLORS.Z3 }, // Z3 (129 - 146)
+              { min: 146, max: 164, color: HR_ZONE_COLORS.Z4 }, // Z4 (147 - 164)
+              { min: 164, max: 250, color: HR_ZONE_COLORS.Z5 }  // Z5 (165+)
+            ];
+
+            var displayCount = Math.min(mainHeartRates.length, maxBars);
+            var barWidth = Math.max(0, 11 - margin * 2);
+
+            for (var i = 0; i < displayCount; i++) {
+              var currentRate = mainHeartRates[i + offset].value;
+              var x = 11 * i + margin;
+
+              for (var z = 0; z < zones.length; z++) {
+                var zone = zones[z];
+                if (currentRate > zone.min) {
+                  var segmentTop = Math.min(currentRate, zone.max);
+                  var topY = canvas.height - Math.max(0, Math.round((segmentTop - 90) * canvas.height / 110));
+                  var bottomY = canvas.height - Math.max(0, Math.round((zone.min - 90) * canvas.height / 110));
+                  var segmentHeight = Math.max(0, bottomY - topY);
+
+                  if (segmentHeight > 0) {
+                    context.fillStyle = zone.color;
+                    context.fillRect(x, topY, barWidth, segmentHeight);
+                  }
+                }
+              }
+            }
+
+            // --- Draw subtle secondary slope line in the lower band ---
+            var slopeZeroY = canvas.height * 0.85; // Center zero baseline at 85% height (uses compact lower 28% band)
+            var slopeScale = (canvas.height * 0.28) / 6; // Map slope range [-3, +3] onto compact lower band
+
+            // Draw subtle slope zero baseline
+            context.save();
+            context.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+            context.lineWidth = 1 * devicePixelRatio;
+            context.setLineDash([4 * devicePixelRatio, 4 * devicePixelRatio]);
+            context.beginPath();
+            context.moveTo(0, slopeZeroY);
+            context.lineTo(usableWidth, slopeZeroY);
+            context.stroke();
+            context.restore();
+
+            // Draw thin, bright white slope polyline with dark halo for crisp separation over green/blue bars
+            context.save();
+            context.lineJoin = 'round';
+            context.lineCap = 'round';
+            context.beginPath();
+            for (var i = 0; i < displayCount; i++) {
+              var dataIndex = i + offset;
+              var slope = slopes[dataIndex];
+              var x = 11 * i + margin + (barWidth / 2);
+              var y = slopeZeroY - (slope * slopeScale);
+              if (i === 0) context.moveTo(x, y);
+              else context.lineTo(x, y);
+            }
+            context.strokeStyle = 'rgba(0, 0, 0, 0.65)';
+            context.lineWidth = 3.2 * devicePixelRatio;
+            context.stroke();
+            context.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+            context.lineWidth = 1.6 * devicePixelRatio;
+            context.stroke();
+            context.restore();
+
+            // --- Draw min/max labels for the visible range ---
+            var visibleMax = -Infinity;
+            var visibleMin = Infinity;
+            var maxIndex = -1;
+            var minIndex = -1;
+
+            var visibleMaxSlope = -Infinity;
+            var visibleMinSlope = Infinity;
+            var maxSlopeIndex = -1;
+            var minSlopeIndex = -1;
+
+            for (var i = 0; i < displayCount; i++) {
+              var val = mainHeartRates[i + offset].value;
+              if (val > visibleMax) { visibleMax = val; maxIndex = i; }
+              if (val < visibleMin) { visibleMin = val; minIndex = i; }
+
+              var slopeVal = slopes[i + offset];
+              if (slopeVal > visibleMaxSlope) { visibleMaxSlope = slopeVal; maxSlopeIndex = i; }
+              if (slopeVal < visibleMinSlope) { visibleMinSlope = slopeVal; minSlopeIndex = i; }
+            }
+
+            if (maxIndex !== -1 && minIndex !== -1) {
+              context.save();
+              context.font = 'bold ' + (18 * devicePixelRatio) + 'px sans-serif';
+              context.textAlign = 'center';
+              context.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+              context.lineWidth = 3 * devicePixelRatio;
+              context.lineJoin = 'round';
+
+              // Label visible max heart rate
+              var maxText = 'MAX: ' + visibleMax;
+              var maxTextHalfW = context.measureText(maxText).width / 2;
+              var maxX = Math.max(maxTextHalfW + 4 * devicePixelRatio, Math.min(usableWidth - maxTextHalfW - 4 * devicePixelRatio, 11 * maxIndex + margin + (barWidth / 2)));
+              var maxY = canvas.height - Math.max(0, Math.round((visibleMax - 90) * canvas.height / 110));
+              var maxLabelY = maxY - (6 * devicePixelRatio);
+              context.fillStyle = '#f91111';
+              context.textBaseline = (maxLabelY < 22 * devicePixelRatio) ? 'top' : 'bottom';
+              if (maxLabelY < 22 * devicePixelRatio) maxLabelY = maxY + (6 * devicePixelRatio);
+              context.strokeText(maxText, maxX, maxLabelY);
+              context.fillText(maxText, maxX, maxLabelY);
+
+              // Label visible min heart rate
+              var minText = 'MIN: ' + visibleMin;
+              var minTextHalfW = context.measureText(minText).width / 2;
+              var minX = Math.max(minTextHalfW + 4 * devicePixelRatio, Math.min(usableWidth - minTextHalfW - 4 * devicePixelRatio, 11 * minIndex + margin + (barWidth / 2)));
+              var minY = canvas.height - Math.max(0, Math.round((visibleMin - 90) * canvas.height / 110));
+              var minLabelY = minY + (6 * devicePixelRatio);
+              context.fillStyle = '#05a988';
+              context.textBaseline = (minLabelY > canvas.height - (24 * devicePixelRatio)) ? 'bottom' : 'top';
+              if (minLabelY > canvas.height - (24 * devicePixelRatio)) minLabelY = minY - (6 * devicePixelRatio);
+              context.strokeText(minText, minX, minLabelY);
+              context.fillText(minText, minX, minLabelY);
+
+              context.restore();
+            }
+
+            if (maxSlopeIndex !== -1 && minSlopeIndex !== -1) {
+              context.save();
+              context.font = 'bold ' + (12 * devicePixelRatio) + 'px sans-serif';
+              context.textAlign = 'center';
+              context.strokeStyle = 'rgba(0, 0, 0, 0.88)';
+              context.lineWidth = 3 * devicePixelRatio;
+              context.lineJoin = 'round';
+
+              // Label visible max slope (bright rose-red with dark outline for contrast over green/blue bars)
+              var maxSlText = 'MAX SL: ' + visibleMaxSlope.toFixed(2);
+              var maxSlHalfW = context.measureText(maxSlText).width / 2;
+              var maxSlX = Math.max(maxSlHalfW + 4 * devicePixelRatio, Math.min(usableWidth - maxSlHalfW - 4 * devicePixelRatio, 11 * maxSlopeIndex + margin + (barWidth / 2)));
+              var maxSlY = slopeZeroY - (visibleMaxSlope * slopeScale);
+              context.fillStyle = '#FF5C77';
+              context.textBaseline = 'bottom';
+              context.strokeText(maxSlText, maxSlX, maxSlY - (5 * devicePixelRatio));
+              context.fillText(maxSlText, maxSlX, maxSlY - (5 * devicePixelRatio));
+
+              // Label visible min slope (bright orchid-magenta with dark outline for contrast over green/blue bars)
+              var minSlText = 'MIN SL: ' + visibleMinSlope.toFixed(2);
+              var minSlHalfW = context.measureText(minSlText).width / 2;
+              var minSlX = Math.max(minSlHalfW + 4 * devicePixelRatio, Math.min(usableWidth - minSlHalfW - 4 * devicePixelRatio, 11 * minSlopeIndex + margin + (barWidth / 2)));
+              var minSlY = slopeZeroY - (visibleMinSlope * slopeScale);
+              var minSlLabelY = minSlY + (5 * devicePixelRatio);
+              context.fillStyle = '#F08CFF';
+              context.textBaseline = (minSlLabelY > canvas.height - (18 * devicePixelRatio)) ? 'bottom' : 'top';
+              if (minSlLabelY > canvas.height - (18 * devicePixelRatio)) minSlLabelY = minSlY - (5 * devicePixelRatio);
+              context.strokeText(minSlText, minSlX, minSlLabelY);
+              context.fillText(minSlText, minSlX, minSlLabelY);
+
+              context.restore();
+            }
+
+            // --- Helper: draw horizontal reference line and label ---
+            function drawHorizontalLine(value, color, label, lineWidth = 1.5 * devicePixelRatio) {
+              var calculatedHeight = Math.round((value - 90) * canvas.height / 110);
+              var y = canvas.height - Math.max(0, Math.min(canvas.height, calculatedHeight));
+
+              // Draw thin dashed reference line
+              context.save();
+              context.strokeStyle = color;
+              context.lineWidth = lineWidth;
+              context.setLineDash([6 * devicePixelRatio, 4 * devicePixelRatio]);
+              context.beginPath();
+              context.moveTo(0, y);
+              context.lineTo(usableWidth, y);
+              context.stroke();
+              context.restore();
+
+              // Draw larger label text on the right margin
+              var labelY = Math.max(10 * devicePixelRatio, Math.min(canvas.height - 10 * devicePixelRatio, y));
+              context.save();
+              context.fillStyle = color;
+              context.font = 'bold ' + (14 * devicePixelRatio) + 'px sans-serif';
+              context.textBaseline = 'middle';
+              context.textAlign = 'left';
+              context.fillText(label + ': ' + value, usableWidth + (6 * devicePixelRatio), labelY);
+              context.restore();
+            }
+
+            // Draw three thin dynamic horizontal reference lines
+            drawHorizontalLine(globalMax, '#f91111', 'MAX', 2 * devicePixelRatio);       // Max in retained 180s window (red)
+            drawHorizontalLine(recentMax, '#FFBB33', '90s MAX', 1.5 * devicePixelRatio); // Recent 90s max (amber)
+            drawHorizontalLine(recentMin, '#CCCCCC', '90s MIN', 1.5 * devicePixelRatio); // Recent 90s min (light gray)
+
+            // --- Draw visual top HUD dashboard ---
+            var currentHr = mainHeartRates[mainHeartRates.length - 1].value;
+            var currentSlopeNum = slopes[slopes.length - 1];
+            hudBottomY = drawTopHud(context, usableWidth, currentHr, currentSlopeNum, recentMin, recentMax, globalMax);
+          }
+
+          // --- Draw upper-left 10-minute HR curve overlay ---
+          drawTenMinOverlay(context, heartRates, now, usableWidth, hudBottomY);
+        });
+      }
+
+      window.onresize = drawWaves;
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          drawWaves();
+          if (wakeLock !== null && wakeLock.released) {
+            requestWakeLock();
+          }
+        }
+      });
+    </script>
   </body>
 </html>
