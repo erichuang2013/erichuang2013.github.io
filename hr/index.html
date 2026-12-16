@@ -231,17 +231,26 @@
         BASE: '#7A8B99', // Cool slate gray (<= 90)
         Z1: '#38BDF8',   // Sky blue (91 - 109)
         Z2: '#22C55E',   // Emerald green (110 - 128)
-        Z3: '#FACC15',   // Vivid yellow (129 - 146)
-        Z4: '#F97316',   // Vibrant orange (147 - 164)
-        Z5: '#EE1D40'    // Crimson red (165+)
+        Z3: '#FACC15',   // Vivid yellow (129 - 144)
+        Z4: '#F97316',   // Vibrant orange (145 - 160)
+        Z5: '#EE1D40'    // Crimson red (161+)
+      };
+
+      // Exclusive lower bounds for each heart rate zone (hr > threshold enters that zone)
+      var HR_ZONE_THRESHOLDS = {
+        Z1: 90,
+        Z2: 109,
+        Z3: 128,
+        Z4: 144,
+        Z5: 160
       };
 
       function getHrZoneInfo(hr) {
-        if (hr > 164) return { name: 'Z5', color: HR_ZONE_COLORS.Z5, textColor: '#ffffff' };
-        if (hr > 146) return { name: 'Z4', color: HR_ZONE_COLORS.Z4, textColor: '#111111' };
-        if (hr > 128) return { name: 'Z3', color: HR_ZONE_COLORS.Z3, textColor: '#111111' };
-        if (hr > 109) return { name: 'Z2', color: HR_ZONE_COLORS.Z2, textColor: '#111111' };
-        if (hr > 90) return { name: 'Z1', color: HR_ZONE_COLORS.Z1, textColor: '#111111' };
+        if (hr > HR_ZONE_THRESHOLDS.Z5) return { name: 'Z5', color: HR_ZONE_COLORS.Z5, textColor: '#ffffff' };
+        if (hr > HR_ZONE_THRESHOLDS.Z4) return { name: 'Z4', color: HR_ZONE_COLORS.Z4, textColor: '#111111' };
+        if (hr > HR_ZONE_THRESHOLDS.Z3) return { name: 'Z3', color: HR_ZONE_COLORS.Z3, textColor: '#111111' };
+        if (hr > HR_ZONE_THRESHOLDS.Z2) return { name: 'Z2', color: HR_ZONE_COLORS.Z2, textColor: '#111111' };
+        if (hr > HR_ZONE_THRESHOLDS.Z1) return { name: 'Z1', color: HR_ZONE_COLORS.Z1, textColor: '#111111' };
         return { name: 'BASE', color: HR_ZONE_COLORS.BASE, textColor: '#ffffff' };
       }
 
@@ -326,11 +335,11 @@
           }
           if (lastHrTimestamp !== null) {
             var diff = now - lastHrTimestamp;
-            if (hr > 164) zoneTimes.Z5 += diff;
-            else if (hr > 146) zoneTimes.Z4 += diff;
-            else if (hr > 128) zoneTimes.Z3 += diff;
-            else if (hr > 109) zoneTimes.Z2 += diff;
-            else  zoneTimes.Z1 += diff;
+            if (hr > HR_ZONE_THRESHOLDS.Z5) zoneTimes.Z5 += diff;
+            else if (hr > HR_ZONE_THRESHOLDS.Z4) zoneTimes.Z4 += diff;
+            else if (hr > HR_ZONE_THRESHOLDS.Z3) zoneTimes.Z3 += diff;
+            else if (hr > HR_ZONE_THRESHOLDS.Z2) zoneTimes.Z2 += diff;
+            else zoneTimes.Z1 += diff;
           }
           lastHrTimestamp = now;
 
@@ -373,7 +382,7 @@
         var hudH = padY + row1H + rowGap + row2H + 10 * scale;
 
         var zoneInfo = getHrZoneInfo(currentHr);
-        var activeTimerZone = currentHr > 164 ? 'Z5' : (currentHr > 146 ? 'Z4' : (currentHr > 128 ? 'Z3' : (currentHr > 109 ? 'Z2' : 'Z1')));
+        var activeTimerZone = currentHr > HR_ZONE_THRESHOLDS.Z5 ? 'Z5' : (currentHr > HR_ZONE_THRESHOLDS.Z4 ? 'Z4' : (currentHr > HR_ZONE_THRESHOLDS.Z3 ? 'Z3' : (currentHr > HR_ZONE_THRESHOLDS.Z2 ? 'Z2' : 'Z1')));
 
         context.save();
 
@@ -452,11 +461,11 @@
 
         // 5-zone intensity bar (90 to 185 bpm)
         var meterSegments = [
-          { min: 90, max: 109, color: HR_ZONE_COLORS.Z1, name: 'Z1' },
-          { min: 109, max: 128, color: HR_ZONE_COLORS.Z2, name: 'Z2' },
-          { min: 128, max: 146, color: HR_ZONE_COLORS.Z3, name: 'Z3' },
-          { min: 146, max: 164, color: HR_ZONE_COLORS.Z4, name: 'Z4' },
-          { min: 164, max: 185, color: HR_ZONE_COLORS.Z5, name: 'Z5' }
+          { min: HR_ZONE_THRESHOLDS.Z1, max: HR_ZONE_THRESHOLDS.Z2, color: HR_ZONE_COLORS.Z1, name: 'Z1' },
+          { min: HR_ZONE_THRESHOLDS.Z2, max: HR_ZONE_THRESHOLDS.Z3, color: HR_ZONE_COLORS.Z2, name: 'Z2' },
+          { min: HR_ZONE_THRESHOLDS.Z3, max: HR_ZONE_THRESHOLDS.Z4, color: HR_ZONE_COLORS.Z3, name: 'Z3' },
+          { min: HR_ZONE_THRESHOLDS.Z4, max: HR_ZONE_THRESHOLDS.Z5, color: HR_ZONE_COLORS.Z4, name: 'Z4' },
+          { min: HR_ZONE_THRESHOLDS.Z5, max: 185, color: HR_ZONE_COLORS.Z5, name: 'Z5' }
         ];
         var meterMin = 90;
         var meterSpan = 95;
@@ -894,12 +903,12 @@
 
             // --- Draw heart rate bar chart (mapped from 90 to 200 bpm) ---
             var zones = [
-              { min: 80, max: 90, color: HR_ZONE_COLORS.BASE }, // Base (<= 90)
-              { min: 90, max: 109, color: HR_ZONE_COLORS.Z1 },  // Z1 (91 - 109)
-              { min: 109, max: 128, color: HR_ZONE_COLORS.Z2 }, // Z2 (110 - 128)
-              { min: 128, max: 146, color: HR_ZONE_COLORS.Z3 }, // Z3 (129 - 146)
-              { min: 146, max: 164, color: HR_ZONE_COLORS.Z4 }, // Z4 (147 - 164)
-              { min: 164, max: 250, color: HR_ZONE_COLORS.Z5 }  // Z5 (165+)
+              { min: 80, max: HR_ZONE_THRESHOLDS.Z1, color: HR_ZONE_COLORS.BASE },                   // Base (<= 90)
+              { min: HR_ZONE_THRESHOLDS.Z1, max: HR_ZONE_THRESHOLDS.Z2, color: HR_ZONE_COLORS.Z1 },  // Z1 (91 - 109)
+              { min: HR_ZONE_THRESHOLDS.Z2, max: HR_ZONE_THRESHOLDS.Z3, color: HR_ZONE_COLORS.Z2 },  // Z2 (110 - 128)
+              { min: HR_ZONE_THRESHOLDS.Z3, max: HR_ZONE_THRESHOLDS.Z4, color: HR_ZONE_COLORS.Z3 },  // Z3 (129 - 144)
+              { min: HR_ZONE_THRESHOLDS.Z4, max: HR_ZONE_THRESHOLDS.Z5, color: HR_ZONE_COLORS.Z4 },  // Z4 (145 - 160)
+              { min: HR_ZONE_THRESHOLDS.Z5, max: 250, color: HR_ZONE_COLORS.Z5 }                     // Z5 (161+)
             ];
 
             var displayCount = Math.min(mainHeartRates.length, maxBars);
